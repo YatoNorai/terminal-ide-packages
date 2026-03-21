@@ -58,7 +58,7 @@ jobs:
         arch: ${{ github.event.inputs.architecture == 'all' && fromJson('["aarch64","arm"]') || github.event.inputs.architecture && fromJson(format('["{0}"]', github.event.inputs.architecture)) || fromJson('["aarch64","arm"]') }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Liberar espaço
         run: |
@@ -112,7 +112,7 @@ jobs:
         arch: [aarch64]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Corrigir permissões
         run: |
@@ -138,7 +138,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - uses: actions/download-artifact@v4
         with:
