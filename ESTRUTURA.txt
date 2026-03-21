@@ -1,0 +1,52 @@
+FL IDE - Terminal Packages
+==========================
+
+ESTRUTURA DO PROJETO:
+
+terminal-packages-master/
+│
+├── .github/workflows/
+│   └── fl-ide-workflow.yml          ← GitHub Actions (CI/CD automático)
+│
+├── scripts/
+│   ├── build-package.sh
+│   ├── build-bootstraps.sh
+│   ├── publish-packages.sh          ← Script de publicação (novo)
+│   └── properties.sh                ← Configurado: com.yato.fl_ide
+│
+├── server-scripts/                  ← Scripts para executar no servidor
+│   ├── setup-server.sh              ← 1º - Configurar servidor
+│   ├── prepare-server-for-cicd.sh   ← 2º - Preparar CI/CD
+│   ├── setup-ssh-key.sh             ← 3º - Configurar SSH
+│   └── test-repository.sh           ← Testar repositório
+│
+├── packages/
+│   ├── apt/build.sh                 ← Modificado: seu repositório
+│   ├── termux-keyring/              ← Modificado: suas chaves GPG
+│   │   ├── yato.gpg
+│   │   └── fl-ide-autobuilds.gpg
+│   └── ... (1800+ pacotes)
+│
+├── docs/                            ← Documentação completa
+│   ├── QUICKSTART_GITHUB_ACTIONS.md ← COMECE AQUI!
+│   ├── GUIA_SECRETS_GITHUB.md
+│   ├── GUIA_MODIFICACOES_FL_IDE.md
+│   ├── GUIA_SSL_HTTPS.md
+│   └── GUIA_GITHUB_ACTIONS.md
+│
+├── repo.json                        ← URL: packagesyatonorai.duckdns.org
+├── README.md                        ← Instruções principais
+└── README-FL-IDE.md                 ← Índice completo
+
+CONFIGURAÇÕES APLICADAS:
+- Package: com.yato.fl_ide
+- Servidor: https://packagesyatonorai.duckdns.org/apt/termux-main
+- SSH: ubuntu@158.101.9.154
+- Chaves GPG: yato.gpg, fl-ide-autobuilds.gpg
+
+PRÓXIMOS PASSOS:
+1. Extrair este ZIP
+2. Ler docs/QUICKSTART_GITHUB_ACTIONS.md
+3. Executar server-scripts/*.sh no servidor
+4. Configurar GitHub Secrets
+5. git push → Deploy automático!

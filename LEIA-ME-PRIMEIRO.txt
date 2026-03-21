@@ -1,0 +1,44 @@
+╔═══════════════════════════════════════════════╗
+║     FL IDE - Terminal Packages                ║
+║     LEIA ISTO PRIMEIRO!                       ║
+╚═══════════════════════════════════════════════╝
+
+PASSOS RÁPIDOS PARA COMEÇAR:
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. EXTRAIR O ZIP
+
+2. EXECUTAR (no diretório extraído):
+   chmod +x auto-setup-github.sh
+   ./auto-setup-github.sh
+
+3. SEGUIR AS INSTRUÇÕES NA TELA
+
+O script vai fazer TUDO automaticamente:
+✓ Inicializar Git
+✓ Criar .gitignore
+✓ Fazer commit
+✓ Perguntar URL do repositório GitHub
+✓ Fazer push
+✓ Mostrar como configurar Secrets
+✓ Mostrar próximos passos
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+VOCÊ SÓ PRECISA:
+
+1. Criar repositório no GitHub (o script mostra como)
+2. Colar a URL quando pedido
+3. Adicionar Secret SSH_PRIVATE_KEY (o script mostra)
+4. Executar scripts no servidor (o script mostra)
+
+TUDO MAIS É AUTOMÁTICO!
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Pronto! Depois de configurar:
+→ Qualquer git push compila e publica automaticamente
+→ Usuários fazem apt update e recebem atualizações
+→ Zero trabalho manual!
+
+Documentação completa em: docs/
