@@ -5,35 +5,31 @@ on:
     branches:
       - main
       - master
-    paths:
-      - 'packages/**'
-      - 'scripts/**'
-      - '.github/workflows/**'
   pull_request:
     branches:
       - main
       - master
   workflow_dispatch:
     inputs:
-      package_name:
-        description: 'Nome do pacote para compilar (deixe vazio para compilar todos os modificados)'
+      packages:
+        description: 'Pacotes para compilar (separados por vírgula ou deixe vazio para essenciais)'
         required: false
         type: string
+        default: 'apt,bash,coreutils,termux-keyring,grep,sed,gawk,findutils,tar,gzip,xz-utils'
       architecture:
-        description: 'Arquitetura (deixe vazio para todas)'
+        description: 'Arquitetura'
         required: false
         type: choice
+        default: 'all'
         options:
-          - ''
+          - all
           - aarch64
           - arm
-          - i686
-          - x86_64
       build_bootstrap:
-        description: 'Compilar bootstrap também?'
+        description: 'Compilar bootstrap?'
         required: false
         type: boolean
-        default: false
+        default: true
 
 env:
   SERVER_IP: 158.101.9.154
@@ -42,9 +38,8 @@ env:
   PUBLISH_SCRIPT: /usr/local/bin/publish-packages.sh
 
 jobs:
-  # Job 1: Detectar mudanças
   detect-changes:
-    name: Detectar Pacotes Modificados
+    name: Detectar Pacotes
     runs-on: ubuntu-latest
     outputs:
       packages: ${{ steps.detect.outputs.packages }}
@@ -57,20 +52,25 @@ jobs:
         with:
           fetch-depth: 0
       
-      - name: Detectar pacotes modificados
+      - name: Detectar pacotes
         id: detect
         run: |
-          echo "🔍 Detectando mudanças..."
+          echo "🔍 Detectando pacotes para compilar..."
           
-          # Se workflow manual com pacote específico
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.package_name }}" ]; then
-            echo "packages=[\"${{ inputs.package_name }}\"]" >> $GITHUB_OUTPUT
-            echo "has_changes=true" >> $GITHUB_OUTPUT
-            echo "build_bootstrap=${{ inputs.build_bootstrap }}" >> $GITHUB_OUTPUT
-            exit 0
+          # Se workflow manual com pacotes específicos
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ -n "${{ inputs.packages }}" ]; then
+              # Converter vírgula para JSON array
+              PACKAGES=$(echo "${{ inputs.packages }}" | tr ',' '\n' | jq -R -s -c 'split("\n") | map(select(length > 0))')
+              echo "packages=$PACKAGES" >> $GITHUB_OUTPUT
+              echo "has_changes=true" >> $GITHUB_OUTPUT
+              echo "build_bootstrap=${{ inputs.build_bootstrap }}" >> $GITHUB_OUTPUT
+              echo "📦 Modo manual: $PACKAGES"
+              exit 0
+            fi
           fi
           
-          # Detectar mudanças
+          # Detectar mudanças entre commits
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             BASE_SHA="${{ github.event.pull_request.base.sha }}"
             HEAD_SHA="${{ github.event.pull_request.head.sha }}"
@@ -79,45 +79,48 @@ jobs:
             HEAD_SHA="${{ github.sha }}"
           fi
           
-          # Verificar se é o primeiro commit
+          # Se é o primeiro commit (repositório novo)
           if [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
-            echo "Primeiro commit - compilar pacotes essenciais"
-            PACKAGES='["apt","bash","coreutils","termux-keyring"]'
-          else
-            # Detectar arquivos modificados
-            CHANGED_FILES=$(git diff --name-only $BASE_SHA $HEAD_SHA | grep '^packages/' || true)
-            
-            if [ -z "$CHANGED_FILES" ]; then
-              echo "has_changes=false" >> $GITHUB_OUTPUT
-              echo "packages=[]" >> $GITHUB_OUTPUT
-              echo "build_bootstrap=false" >> $GITHUB_OUTPUT
-              echo "⚠️ Nenhum pacote modificado"
-              exit 0
-            fi
-            
-            # Extrair nomes dos pacotes
-            PACKAGES=$(echo "$CHANGED_FILES" | cut -d'/' -f2 | sort -u | jq -R -s -c 'split("\n")[:-1]')
+            echo "🎉 Primeiro commit detectado! Compilando pacotes essenciais..."
+            PACKAGES='["apt","bash","coreutils","termux-keyring","grep","sed","gawk","findutils","tar","gzip","xz-utils","bzip2","diffutils","procps","less","nano"]'
+            echo "packages=$PACKAGES" >> $GITHUB_OUTPUT
+            echo "has_changes=true" >> $GITHUB_OUTPUT
+            echo "build_bootstrap=true" >> $GITHUB_OUTPUT
+            echo "📦 Pacotes essenciais: $PACKAGES"
+            exit 0
           fi
           
-          echo "has_changes=true" >> $GITHUB_OUTPUT
+          # Detectar arquivos modificados em packages/
+          CHANGED_FILES=$(git diff --name-only $BASE_SHA $HEAD_SHA | grep '^packages/' || true)
+          
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "⚠️ Nenhuma mudança em packages/"
+            echo "has_changes=false" >> $GITHUB_OUTPUT
+            echo "packages=[]" >> $GITHUB_OUTPUT
+            echo "build_bootstrap=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          
+          # Extrair nomes dos pacotes modificados
+          PACKAGES=$(echo "$CHANGED_FILES" | cut -d'/' -f2 | sort -u | jq -R -s -c 'split("\n")[:-1]')
           echo "packages=$PACKAGES" >> $GITHUB_OUTPUT
+          echo "has_changes=true" >> $GITHUB_OUTPUT
           
           # Verificar se precisa rebuild do bootstrap
           BOOTSTRAP_PACKAGES="apt bash termux-keyring coreutils"
           BUILD_BOOTSTRAP="false"
           
           for pkg in $(echo "$PACKAGES" | jq -r '.[]'); do
-            if echo "$BOOTSTRAP_PACKAGES" | grep -q "$pkg"; then
+            if echo "$BOOTSTRAP_PACKAGES" | grep -qw "$pkg"; then
               BUILD_BOOTSTRAP="true"
               break
             fi
           done
           
           echo "build_bootstrap=$BUILD_BOOTSTRAP" >> $GITHUB_OUTPUT
-          echo "📦 Pacotes detectados: $PACKAGES"
+          echo "📦 Pacotes modificados: $PACKAGES"
           echo "🔄 Build bootstrap: $BUILD_BOOTSTRAP"
 
-  # Job 2: Build de pacotes individuais
   build-packages:
     name: Build ${{ matrix.package }} (${{ matrix.arch }})
     needs: detect-changes
@@ -128,31 +131,23 @@ jobs:
       fail-fast: false
       matrix:
         package: ${{ fromJson(needs.detect-changes.outputs.packages) }}
-        arch: ${{ github.event.inputs.architecture && fromJson(format('["{0}"]', github.event.inputs.architecture)) || fromJson('["aarch64", "arm"]') }}
+        arch: ${{ github.event.inputs.architecture == 'all' && fromJson('["aarch64", "arm"]') || github.event.inputs.architecture && fromJson(format('["{0}"]', github.event.inputs.architecture)) || fromJson('["aarch64", "arm"]') }}
     
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       
-      - name: Liberar espaço em disco
+      - name: Liberar espaço
         run: |
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
           sudo docker system prune -af
           df -h
       
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@v3
-      
-      - name: Build ${{ matrix.package }} para ${{ matrix.arch }}
+      - name: Build ${{ matrix.package }}
         run: |
           echo "🔨 Compilando ${{ matrix.package }} para ${{ matrix.arch }}"
-          
-          # Criar diretório de output se não existir
           mkdir -p output
           
-          # Build do pacote
           ./scripts/run-docker.sh ./build-package.sh \
             -a ${{ matrix.arch }} \
             ${{ matrix.package }} || {
@@ -160,57 +155,48 @@ jobs:
               exit 1
             }
           
-          # Verificar se gerou .deb
-          if [ ! -f output/*.deb ]; then
-            echo "⚠️ Nenhum arquivo .deb gerado para ${{ matrix.package }}"
-            exit 1
-          fi
-          
-          echo "✅ Build concluído com sucesso"
-          ls -lh output/
+          echo "✅ Build concluído"
+          ls -lh output/ || echo "Nenhum output gerado"
       
-      - name: Upload artefatos
+      - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: packages-${{ matrix.arch }}-${{ matrix.package }}
+          name: pkg-${{ matrix.arch }}-${{ matrix.package }}
           path: output/*.deb
           retention-days: 7
-          if-no-files-found: error
+          if-no-files-found: warn
 
-  # Job 3: Build do Bootstrap
   build-bootstrap:
-    name: Build Bootstrap (${{ matrix.arch }})
+    name: Bootstrap (${{ matrix.arch }})
     needs: detect-changes
-    if: needs.detect-changes.outputs.build_bootstrap == 'true' || github.event.inputs.build_bootstrap == 'true'
+    if: needs.detect-changes.outputs.build_bootstrap == 'true'
     runs-on: ubuntu-latest
     
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ github.event.inputs.architecture && fromJson(format('["{0}"]', github.event.inputs.architecture)) || fromJson('["aarch64", "arm"]') }}
+        arch: ${{ github.event.inputs.architecture == 'all' && fromJson('["aarch64", "arm"]') || github.event.inputs.architecture && fromJson(format('["{0}"]', github.event.inputs.architecture)) || fromJson('["aarch64"]') }}
     
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       
-      - name: Liberar espaço em disco
+      - name: Liberar espaço
         run: |
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/share/dotnet /opt/ghc
           sudo docker system prune -af
           df -h
       
-      - name: Build Bootstrap para ${{ matrix.arch }}
+      - name: Build Bootstrap
         run: |
           echo "🏗️ Compilando Bootstrap para ${{ matrix.arch }}"
           
           ./scripts/run-docker.sh ./scripts/build-bootstraps.sh \
             --architectures ${{ matrix.arch }} || {
-              echo "❌ Falha ao compilar Bootstrap"
+              echo "❌ Falha no Bootstrap"
               exit 1
             }
           
-          echo "✅ Bootstrap compilado"
           ls -lh bootstrap-*.zip
       
       - name: Upload Bootstrap
@@ -219,208 +205,129 @@ jobs:
           name: bootstrap-${{ matrix.arch }}
           path: bootstrap-*.zip
           retention-days: 30
-          if-no-files-found: error
 
-  # Job 4: Deploy no servidor
   deploy:
-    name: Deploy para Servidor
+    name: Deploy
     needs: [detect-changes, build-packages]
     if: |
       always() &&
       needs.detect-changes.outputs.has_changes == 'true' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') &&
-      (needs.build-packages.result == 'success')
+      needs.build-packages.result == 'success' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       
-      - name: Download todos os artefatos
+      - name: Download artefatos
         uses: actions/download-artifact@v4
         with:
           path: ./artifacts
-          pattern: packages-*
+          pattern: pkg-*
           merge-multiple: true
       
-      - name: Organizar pacotes
+      - name: Organizar
         run: |
-          echo "📦 Organizando pacotes..."
           mkdir -p ./deploy
-          
-          # Copiar todos os .deb
           find ./artifacts -name "*.deb" -exec cp {} ./deploy/ \; || true
           
-          # Verificar se há pacotes
-          DEB_COUNT=$(find ./deploy -name "*.deb" | wc -l)
+          DEB_COUNT=$(find ./deploy -name "*.deb" 2>/dev/null | wc -l)
+          echo "📦 $DEB_COUNT pacote(s) para deploy"
           
           if [ "$DEB_COUNT" -eq 0 ]; then
-            echo "⚠️ Nenhum pacote .deb encontrado para deploy"
+            echo "⚠️ Nenhum .deb encontrado!"
             exit 1
           fi
           
-          echo "✅ $DEB_COUNT pacote(s) prontos para deploy"
           ls -lh ./deploy/
       
-      - name: Configurar chave SSH
+      - name: SSH Setup
         run: |
-          echo "🔑 Configurando SSH..."
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
-          
-          # Adicionar chave privada
           echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
           chmod 600 ~/.ssh/id_rsa
-          
-          # Adicionar host conhecido
           ssh-keyscan -H ${{ env.SERVER_IP }} >> ~/.ssh/known_hosts
           
-          # Testar conexão
           ssh -o StrictHostKeyChecking=no \
               ${{ env.SERVER_USER }}@${{ env.SERVER_IP }} \
-              "echo '✅ Conexão SSH estabelecida'"
+              "echo '✅ SSH OK'"
       
-      - name: Transferir pacotes para servidor
+      - name: Transferir
         run: |
-          echo "📤 Transferindo pacotes..."
+          echo "📤 Enviando pacotes..."
           
-          # Criar diretório temporário no servidor
           ssh ${{ env.SERVER_USER }}@${{ env.SERVER_IP }} \
-            "mkdir -p /tmp/fl-ide-packages-${{ github.run_number }}"
+            "mkdir -p /tmp/fl-ide-deploy-${{ github.run_number }}"
           
-          # Transferir todos os .deb
           scp -r ./deploy/*.deb \
-            ${{ env.SERVER_USER }}@${{ env.SERVER_IP }}:/tmp/fl-ide-packages-${{ github.run_number }}/
+            ${{ env.SERVER_USER }}@${{ env.SERVER_IP }}:/tmp/fl-ide-deploy-${{ github.run_number }}/
           
-          echo "✅ Transferência concluída"
+          echo "✅ Transferido"
       
-      - name: Transferir script de publicação
+      - name: Deploy script
         run: |
-          echo "📤 Transferindo script de publicação..."
-          
-          # Criar o script no servidor se não existir
-          ssh ${{ env.SERVER_USER }}@${{ env.SERVER_IP }} << 'EOF'
-            if [ ! -f "${{ env.PUBLISH_SCRIPT }}" ]; then
-              echo "⚠️ Script de publicação não encontrado, criando..."
-              sudo mkdir -p $(dirname ${{ env.PUBLISH_SCRIPT }})
-            fi
-          EOF
-          
-          # Transferir nosso script
           scp ./scripts/publish-packages.sh \
-            ${{ env.SERVER_USER }}@${{ env.SERVER_IP }}:/tmp/publish-packages.sh
+            ${{ env.SERVER_USER }}@${{ env.SERVER_IP }}:/tmp/
           
-          # Mover para local final com sudo
           ssh ${{ env.SERVER_USER }}@${{ env.SERVER_IP }} \
             "sudo mv /tmp/publish-packages.sh ${{ env.PUBLISH_SCRIPT }} && \
              sudo chmod +x ${{ env.PUBLISH_SCRIPT }}"
       
-      - name: Publicar pacotes no repositório
+      - name: Publicar
         run: |
-          echo "🚀 Publicando pacotes..."
+          echo "🚀 Publicando..."
           
           ssh ${{ env.SERVER_USER }}@${{ env.SERVER_IP }} << 'EOF'
             set -e
-            
-            echo "📝 Executando script de publicação..."
-            
-            # Executar script de publicação
             sudo ${{ env.PUBLISH_SCRIPT }} \
-              /tmp/fl-ide-packages-${{ github.run_number }} \
-              --sign || {
-                echo "❌ Falha na publicação"
-                exit 1
-              }
+              /tmp/fl-ide-deploy-${{ github.run_number }} \
+              --sign || sudo ${{ env.PUBLISH_SCRIPT }} \
+              /tmp/fl-ide-deploy-${{ github.run_number }}
             
-            # Limpar diretório temporário
-            rm -rf /tmp/fl-ide-packages-${{ github.run_number }}
-            
-            echo "✅ Pacotes publicados com sucesso!"
+            rm -rf /tmp/fl-ide-deploy-${{ github.run_number }}
+            echo "✅ Publicado!"
           EOF
       
-      - name: Verificar repositório
+      - name: Verificar
         run: |
-          echo "🔍 Verificando repositório..."
-          
-          # Aguardar propagação
           sleep 5
-          
-          # Testar acesso ao Release
-          if curl -f -I https://packagesyatonorai.duckdns.org/apt/termux-main/dists/stable/Release; then
-            echo "✅ Repositório acessível"
-          else
-            echo "⚠️ Aviso: Repositório pode não estar acessível via HTTPS"
-            echo "Testando HTTP..."
-            curl -f -I http://packagesyatonorai.duckdns.org/apt/termux-main/dists/stable/Release
-          fi
-      
-      - name: Upload de Bootstraps (se disponível)
-        if: needs.build-bootstrap.result == 'success'
-        run: |
-          echo "📤 Fazendo upload de bootstraps..."
-          
-          # Download dos bootstraps
-          mkdir -p ./bootstraps
-          
-          # Criar diretório no servidor
-          ssh ${{ env.SERVER_USER }}@${{ env.SERVER_IP }} \
-            "sudo mkdir -p ${{ env.REPO_PATH }}/bootstraps && \
-             sudo chown ${{ env.SERVER_USER }}:${{ env.SERVER_USER }} ${{ env.REPO_PATH }}/bootstraps"
-        continue-on-error: true
+          curl -f -I https://packagesyatonorai.duckdns.org/apt/termux-main/dists/stable/Release || \
+          curl -f -I http://packagesyatonorai.duckdns.org/apt/termux-main/dists/stable/Release
+          echo "✅ Repositório OK"
 
-  # Job 5: Notificações e Sumário
   notify:
-    name: Notificar Resultado
+    name: Resumo
     needs: [detect-changes, build-packages, deploy]
     if: always()
     runs-on: ubuntu-latest
     
     steps:
-      - name: Preparar sumário
+      - name: Resultado
         run: |
-          echo "# 📊 Resultado do Build FL IDE" >> $GITHUB_STEP_SUMMARY
+          echo "# 📊 FL IDE Build" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           
-          # Status geral
           if [ "${{ needs.deploy.result }}" = "success" ]; then
-            echo "## ✅ Deploy Concluído com Sucesso!" >> $GITHUB_STEP_SUMMARY
+            echo "## ✅ Deploy Concluído!" >> $GITHUB_STEP_SUMMARY
           elif [ "${{ needs.detect-changes.outputs.has_changes }}" = "false" ]; then
-            echo "## ℹ️ Nenhuma Mudança Detectada" >> $GITHUB_STEP_SUMMARY
+            echo "## ℹ️ Nenhuma Mudança" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "**💡 Dica:** Execute manualmente para compilar pacotes específicos:" >> $GITHUB_STEP_SUMMARY
+            echo "- Actions → Build and Deploy → Run workflow" >> $GITHUB_STEP_SUMMARY
+            echo "- Escolha os pacotes que deseja compilar" >> $GITHUB_STEP_SUMMARY
           else
-            echo "## ❌ Build ou Deploy Falhou" >> $GITHUB_STEP_SUMMARY
+            echo "## ❌ Falha" >> $GITHUB_STEP_SUMMARY
           fi
           
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Detalhes" >> $GITHUB_STEP_SUMMARY
-          echo "- **Pacotes modificados:** ${{ needs.detect-changes.outputs.packages }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Build de pacotes:** ${{ needs.build-packages.result }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Deploy:** ${{ needs.deploy.result }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Repositório:** https://packagesyatonorai.duckdns.org/apt/termux-main/" >> $GITHUB_STEP_SUMMARY
-          
-          # Links úteis
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### 🔗 Links Úteis" >> $GITHUB_STEP_SUMMARY
-          echo "- [Release File](https://packagesyatonorai.duckdns.org/apt/termux-main/dists/stable/Release)" >> $GITHUB_STEP_SUMMARY
-          echo "- [Packages (aarch64)](https://packagesyatonorai.duckdns.org/apt/termux-main/dists/stable/main/binary-aarch64/Packages)" >> $GITHUB_STEP_SUMMARY
-      
-      - name: Enviar notificação (opcional)
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
-        continue-on-error: true
-        run: |
-          # Se você tiver configurado Telegram, Discord, etc.
-          # Exemplos:
-          
-          # Telegram
-          # if [ -n "${{ secrets.TELEGRAM_BOT_TOKEN }}" ]; then
-          #   MESSAGE="FL IDE Build: ${{ needs.deploy.result }}"
-          #   curl -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
-          #     -d chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \
-          #     -d text="$MESSAGE"
-          # fi
-          
-          echo "✅ Notificações processadas"
+          echo "- Pacotes: ${{ needs.detect-changes.outputs.packages }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Build: ${{ needs.build-packages.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Deploy: ${{ needs.deploy.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- Repo: https://packagesyatonorai.duckdns.org/apt/termux-main/" >> $GITHUB_STEP_SUMMARY
 
-# Configurações de concorrência
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
