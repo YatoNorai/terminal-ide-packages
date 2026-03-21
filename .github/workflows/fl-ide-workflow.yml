@@ -31,137 +31,126 @@ env:
 
 jobs:
   prepare:
-    name: Preparar Lista de Pacotes
     runs-on: ubuntu-latest
     outputs:
       packages: ${{ steps.list.outputs.packages }}
-      
+
     steps:
-      - name: Definir pacotes
-        id: list
+      - id: list
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.packages }}" ]; then
             PACKAGES="${{ inputs.packages }}"
           else
             PACKAGES="${{ env.DEFAULT_PACKAGES }}"
           fi
-          
+
           PACKAGES_JSON=$(echo "$PACKAGES" | tr ',' '\n' | jq -R -s -c 'split("\n") | map(select(length > 0))')
           echo "packages=$PACKAGES_JSON" >> $GITHUB_OUTPUT
-          echo "📦 Pacotes para compilar: $PACKAGES_JSON"
 
   build-packages:
-    name: Build ${{ matrix.package }} (${{ matrix.arch }})
     needs: prepare
     runs-on: ubuntu-latest
-    
+
     strategy:
       fail-fast: false
       matrix:
         package: ${{ fromJson(needs.prepare.outputs.packages) }}
-        arch: ${{ github.event.inputs.architecture == 'all' && fromJson('["aarch64", "arm"]') || github.event.inputs.architecture && fromJson(format('["{0}"]', github.event.inputs.architecture)) || fromJson('["aarch64", "arm"]') }}
-    
+        arch: ${{ github.event.inputs.architecture == 'all' && fromJson('["aarch64","arm"]') || github.event.inputs.architecture && fromJson(format('["{0}"]', github.event.inputs.architecture)) || fromJson('["aarch64","arm"]') }}
+
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      
+      - uses: actions/checkout@v4
+
       - name: Liberar espaço
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
           sudo docker system prune -af
-          df -h
-      
-      - name: Dar permissão aos scripts
+
+      # 🔥 CORREÇÃO PRINCIPAL
+      - name: Corrigir permissões GLOBAIS
         run: |
-          chmod +x scripts/*.sh
-          chmod +x scripts/run-docker.sh
-      
-      - name: Build ${{ matrix.package }}
+          echo "🔧 Corrigindo permissões..."
+
+          # scripts
+          chmod -R +x scripts || true
+
+          # todos .sh
+          find . -type f -name "*.sh" -exec chmod +x {} \;
+
+          # todos .dh (IMPORTANTE)
+          find . -type f -name "*.dh" -exec chmod +x {} \;
+
+          # build principal
+          chmod +x build-package.sh || true
+
+          echo "✅ Permissões aplicadas"
+
+      - name: Build
         run: |
-          echo "🔨 Compilando ${{ matrix.package }} para ${{ matrix.arch }}"
+          echo "🔨 Build ${{ matrix.package }} (${{ matrix.arch }})"
+
           mkdir -p output
-          
-          ./scripts/run-docker.sh ./build-package.sh \
-            -a ${{ matrix.arch }} \
-            ${{ matrix.package }}
-          
-          echo "✅ Build concluído"
+
+          ./scripts/run-docker.sh bash -c "
+            chmod -R +x /workspace || true;
+            cd /workspace;
+            bash ./build-package.sh -a ${{ matrix.arch }} ${{ matrix.package }}
+          "
+
           ls -lh output/
-      
-      - name: Upload
-        uses: actions/upload-artifact@v4
+
+      - uses: actions/upload-artifact@v4
         with:
           name: pkg-${{ matrix.arch }}-${{ matrix.package }}
           path: output/*.deb
-          retention-days: 7
 
   build-bootstrap:
-    name: Bootstrap (${{ matrix.arch }})
     needs: build-packages
     runs-on: ubuntu-latest
-    
+
     strategy:
-      fail-fast: false
       matrix:
         arch: [aarch64]
-    
+
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      
-      - name: Liberar espaço
+      - uses: actions/checkout@v4
+
+      - name: Corrigir permissões
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc
-          sudo docker system prune -af
-          df -h
-      
-      - name: Dar permissão aos scripts
-        run: |
-          chmod +x scripts/*.sh
-          chmod +x scripts/run-docker.sh
-      
+          find . -type f -name "*.sh" -exec chmod +x {} \;
+          find . -type f -name "*.dh" -exec chmod +x {} \;
+
       - name: Build Bootstrap
         run: |
-          echo "🏗️ Compilando Bootstrap para ${{ matrix.arch }}"
-          
-          ./scripts/run-docker.sh ./scripts/build-bootstraps.sh \
-            --architectures ${{ matrix.arch }}
-          
-          ls -lh bootstrap-*.zip
-      
-      - name: Upload Bootstrap
-        uses: actions/upload-artifact@v4
+          ./scripts/run-docker.sh bash -c "
+            chmod -R +x /workspace;
+            cd /workspace;
+            bash ./scripts/build-bootstraps.sh --architectures ${{ matrix.arch }}
+          "
+
+      - uses: actions/upload-artifact@v4
         with:
           name: bootstrap-${{ matrix.arch }}
           path: bootstrap-*.zip
-          retention-days: 30
 
   deploy:
-    name: Deploy para Servidor
     needs: build-packages
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
-    
+
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      
-      - name: Download artefatos
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
         with:
           path: ./artifacts
           pattern: pkg-*
           merge-multiple: true
-      
-      - name: Organizar pacotes
+
+      - name: Organizar
         run: |
-          mkdir -p ./deploy
-          find ./artifacts -name "*.deb" -exec cp {} ./deploy/ \;
-          
-          DEB_COUNT=$(find ./deploy -name "*.deb" | wc -l)
-          echo "📦 Total: $DEB_COUNT pacote(s)"
-          ls -lh ./deploy/
-      
+          mkdir -p deploy
+          find ./artifacts -name "*.deb" -exec cp {} deploy/ \;
+
       - name: SSH Setup
         run: |
           mkdir -p ~/.ssh
@@ -169,65 +158,28 @@ jobs:
           echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
           chmod 600 ~/.ssh/id_rsa
           ssh-keyscan -H ${{ env.SERVER_IP }} >> ~/.ssh/known_hosts
-      
-      - name: Transferir pacotes
+
+      - name: Upload
         run: |
-          echo "📤 Enviando para servidor..."
-          
-          ssh ${{ env.SERVER_USER }}@${{ env.SERVER_IP }} \
-            "mkdir -p /tmp/fl-ide-${{ github.run_number }}"
-          
-          scp -r ./deploy/*.deb \
-            ${{ env.SERVER_USER }}@${{ env.SERVER_IP }}:/tmp/fl-ide-${{ github.run_number }}/
-      
-      - name: Enviar script de publicação
+          ssh ${{ env.SERVER_USER }}@${{ env.SERVER_IP }} "mkdir -p /tmp/fl-${{ github.run_number }}"
+          scp deploy/*.deb ${{ env.SERVER_USER }}@${{ env.SERVER_IP }}:/tmp/fl-${{ github.run_number }}/
+
+      - name: Publicar
         run: |
-          scp ./scripts/publish-packages.sh \
-            ${{ env.SERVER_USER }}@${{ env.SERVER_IP }}:/tmp/
-          
-          ssh ${{ env.SERVER_USER }}@${{ env.SERVER_IP }} \
-            "sudo mv /tmp/publish-packages.sh ${{ env.PUBLISH_SCRIPT }} && \
-             sudo chmod +x ${{ env.PUBLISH_SCRIPT }}"
-      
-      - name: Publicar no repositório
-        run: |
-          echo "🚀 Publicando pacotes..."
-          
-          ssh ${{ env.SERVER_USER }}@${{ env.SERVER_IP }} << 'EOF'
-            sudo ${{ env.PUBLISH_SCRIPT }} /tmp/fl-ide-${{ github.run_number }}
-            rm -rf /tmp/fl-ide-${{ github.run_number }}
-            echo "✅ Publicado!"
+          ssh ${{ env.SERVER_USER }}@${{ env.SERVER_IP }} << EOF
+            sudo ${{ env.PUBLISH_SCRIPT }} /tmp/fl-${{ github.run_number }}
+            rm -rf /tmp/fl-${{ github.run_number }}
           EOF
-      
-      - name: Verificar repositório
-        run: |
-          sleep 5
-          curl -I http://packagesyatonorai.duckdns.org/apt/termux-main/dists/stable/Release
-          echo "✅ Repositório acessível"
 
   summary:
-    name: Resumo
     needs: [prepare, build-packages, deploy]
     if: always()
     runs-on: ubuntu-latest
-    
+
     steps:
-      - name: Gerar resumo
-        run: |
-          echo "# 📊 FL IDE Build Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          
-          if [ "${{ needs.deploy.result }}" = "success" ]; then
-            echo "## ✅ Deploy Concluído com Sucesso!" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "## Status: ${{ needs.deploy.result }}" >> $GITHUB_STEP_SUMMARY
-          fi
-          
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- **Pacotes**: ${{ needs.prepare.outputs.packages }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Build**: ${{ needs.build-packages.result }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Deploy**: ${{ needs.deploy.result }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Repositório**: https://packagesyatonorai.duckdns.org/apt/termux-main/" >> $GITHUB_STEP_SUMMARY
+      - run: |
+          echo "Build: ${{ needs.build-packages.result }}"
+          echo "Deploy: ${{ needs.deploy.result }}"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
